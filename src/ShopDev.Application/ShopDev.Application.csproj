@@ -1,0 +1,19 @@
+<Project Sdk="Microsoft.NET.Sdk">
+    <PropertyGroup>
+        <TargetFramework>net8.0</TargetFramework>
+        <Nullable>enable</Nullable>
+        <ImplicitUsings>enable</ImplicitUsings>
+        <RootNamespace>ShopDev.Application</RootNamespace>
+        <AssemblyName>ShopDev.Application</AssemblyName>
+    </PropertyGroup>
+
+    <ItemGroup>
+        <PackageReference Include="BCrypt.Net-Next" Version="4.0.3" />
+        <PackageReference Include="System.IdentityModel.Tokens.Jwt" Version="7.5" />
+        <PackageReference Include="Microsoft.Extensions.Configuration.Abstractions" Version="6.0.0" />
+        <PackageReference Include="AWSSDK.SimpleEmail" Version="3.7.100" />
+    </ItemGroup>
+    <ItemGroup>
+        <ProjectReference Include="..\ShopDev.Domain\ShopDev.Domain.csproj" />
+    </ItemGroup>
+</Project>

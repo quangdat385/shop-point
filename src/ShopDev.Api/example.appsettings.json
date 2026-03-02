@@ -1,0 +1,83 @@
+{
+    "AllowedHosts": "*",
+    "ConnectionStrings": {
+        "DefaultConnection": "Server=localhost;Port=3306;Database=myshopdb;User=<DB_USER>;Password=<DB_PASSWORD>;SslMode=None;AllowPublicKeyRetrieval=True;Pooling=true;Min Pool Size=2;Max Pool Size=10;",
+        "Redis": "redis://:<REDIS_PASSWORD>@<REDIS_HOST>:<REDIS_PORT>"
+    },
+    "Logging": {
+        "LogLevel": {
+            "Default": "Debug",
+            "Microsoft.AspNetCore": "Debug"
+        }
+    },
+    "Jwt": {
+        "Key": "<YOUR_JWT_SECRET_KEY>",
+        "Issuer": "<YOUR_JWT_ISSUER>",
+        "Audience": "<YOUR_JWT_AUDIENCE>"
+    },
+    "AWS": {
+        "AccessKey": "<YOUR_AWS_ACCESS_KEY>",
+        "SecretKey": "<YOUR_AWS_SECRET_KEY>",
+        "Domain": "<YOUR_DOMAIN_NAME>",
+        "Region": "ap-southeast-1"
+    },
+    "Admin": {
+        "Username": "admin",
+        "Password": "Admin@123"
+    },
+    "Serilog": {
+        "Using": [ "Serilog.Sinks.Console", "Serilog.Sinks.File" ],
+        "MinimumLevel": "Information",
+        "WriteTo": [
+            {
+                "Name": "Console"
+            },
+            {
+                "Name": "Logger",
+                "Args": {
+                    "configureLogger": {
+                        "WriteTo": [
+                            {
+                                "Name": "File",
+                                "Args": {
+                                    "path": "logs/info.log",
+                                    "rollingInterval": "Day",
+                                    "restrictedToMinimumLevel": "Information"
+                                }
+                            }
+                        ],
+                        "Filter": [
+                            {
+                                "Name": "ByIncludingOnly",
+                                "Args": { "expression": "@Level = 'Information'" }
+                            }
+                        ]
+                    }
+                }
+            },
+            {
+                "Name": "Logger",
+                "Args": {
+                    "configureLogger": {
+                        "WriteTo": [
+                            {
+                                "Name": "File",
+                                "Args": {
+                                    "path": "logs/error.log",
+                                    "rollingInterval": "Day",
+                                    "restrictedToMinimumLevel": "Error"
+                                }
+                            }
+                        ],
+                        "Filter": [
+                            {
+                                "Name": "ByIncludingOnly",
+                                "Args": { "expression": "@Level = 'Error'" }
+                            }
+                        ]
+                    }
+                }
+            }
+        ]
+    }
+}

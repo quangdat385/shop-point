@@ -1,0 +1,1182 @@
+<!DOCTYPE html>
+<html lang="en">
+
+<head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>ShopDev Chat Demo - React CDN</title>
+
+    <!-- Tailwind CDN -->
+    <script src="https://cdn.tailwindcss.com"></script>
+
+    <!-- SignalR CDN -->
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/microsoft-signalr/7.0.0/signalr.min.js"></script>
+
+    <!-- React CDN -->
+    <script crossorigin src="https://unpkg.com/react@18/umd/react.development.js"></script>
+    <script crossorigin src="https://unpkg.com/react-dom@18/umd/react-dom.development.js"></script>
+    <script src="https://unpkg.com/@babel/standalone/babel.min.js"></script>
+
+    <style>
+        /* Nice scrollbars */
+        .scrollbar::-webkit-scrollbar {
+            width: 8px;
+            height: 8px;
+        }
+
+        .scrollbar::-webkit-scrollbar-track {
+            background: rgba(0, 0, 0, 0.08);
+            border-radius: 999px;
+        }
+
+        .scrollbar::-webkit-scrollbar-thumb {
+            background: rgba(0, 0, 0, 0.25);
+            border-radius: 999px;
+        }
+
+        .scrollbar::-webkit-scrollbar-thumb:hover {
+            background: rgba(0, 0, 0, 0.35);
+        }
+    </style>
+</head>
+
+<body class="min-h-screen bg-gradient-to-br from-indigo-500 to-purple-600 p-6">
+    <div id="root"></div>
+
+    <script type="text/babel">
+        const { useEffect, useMemo, useRef, useState } = React;
+
+        // ----------------- constants -----------------
+        const apiUrl = 'https://localhost:7224';
+        const TOKEN_REFRESH_BUFFER = 60 * 1000; // refresh1 minute before expiry
+        const messagesPerPage = 20;
+
+        // ----------------- small helpers -----------------
+        const cx = (...parts) => parts.filter(Boolean).join(' ');
+
+        function escapeHtml(text) {
+            const div = document.createElement('div');
+            div.textContent = text ?? '';
+            return div.innerHTML;
+        }
+
+        function parseJwt(token) {
+            try {
+                const base64Url = token.split('.')[1];
+                const base64 = base64Url.replace(/-/g, '+').replace(/_/g, '/');
+                const jsonPayload = decodeURIComponent(
+                    atob(base64)
+                        .split('')
+                        .map((c) => '%' + ('00' + c.charCodeAt(0).toString(16)).slice(-2))
+                        .join('')
+                );
+                return JSON.parse(jsonPayload);
+            } catch {
+                return null;
+            }
+        }
+
+        function getTokenExpiryTime(token) {
+            const payload = parseJwt(token);
+            return payload?.exp ? payload.exp * 1000 : null;
+        }
+
+        function formatTime(ts) {
+            try {
+                return new Date(ts).toLocaleTimeString();
+            } catch {
+                return '';
+            }
+        }
+
+        // cookie utils
+        function setCookie(name, value, days) {
+            const expires = new Date();
+            expires.setTime(expires.getTime() + days * 24 * 60 * 60 * 1000);
+            document.cookie = `${name}=${encodeURIComponent(value)};expires=${expires.toUTCString()};path=/;SameSite=Lax`;
+        }
+
+        function getCookie(name) {
+            const nameEQ = name + '=';
+            const ca = document.cookie.split(';');
+            for (let i = 0; i < ca.length; i++) {
+                let c = ca[i];
+                while (c.charAt(0) === ' ') c = c.substring(1);
+                if (c.indexOf(nameEQ) === 0) return decodeURIComponent(c.substring(nameEQ.length));
+            }
+            return null;
+        }
+
+        function deleteCookie(name) {
+            document.cookie = `${name}=;expires=Thu,01 Jan197000:00:00 UTC;path=/;`;
+        }
+
+        function fileToBase64(file) {
+            return new Promise((resolve, reject) => {
+                const reader = new FileReader();
+                reader.readAsDataURL(file);
+                reader.onload = () => resolve(reader.result);
+                reader.onerror = (error) => reject(error);
+            });
+        }
+
+        function isImage(contentType) {
+            return typeof contentType === 'string' && contentType.toLowerCase().startsWith('image/');
+        }
+
+        function isVideo(contentType) {
+            return typeof contentType === 'string' && contentType.toLowerCase().startsWith('video/');
+        }
+
+        function isAudio(contentType) {
+            return typeof contentType === 'string' && contentType.toLowerCase().startsWith('audio/');
+        }
+
+        function normalizeMessage(msg) {
+            // normalize casing across API/SignalR
+            return {
+                ...msg,
+                id: msg.id ?? msg.Id ?? msg.message_id ?? msg.messageId,
+                user_id: msg.user_id ?? msg.userId,
+                group_id: msg.group_id ?? msg.groupId,
+                sender_name: msg.sender_name ?? msg.senderName,
+                created_at: msg.created_at ?? msg.createdAt,
+                file_url: msg.file_url ?? msg.fileUrl,
+                file_name: msg.file_name ?? msg.fileName,
+                file_content_type: msg.file_content_type ?? msg.fileContentType,
+                file_size: msg.file_size ?? msg.fileSize,
+                type: msg.type ?? msg.Type,
+                content: msg.content ?? msg.Content,
+            };
+        }
+
+        // ----------------- UI components -----------------
+        function StatusPill({ status }) {
+            const klass =
+                status.kind === 'connected'
+                    ? 'bg-emerald-600'
+                    : status.kind === 'connecting'
+                        ? 'bg-amber-500'
+                        : 'bg-red-500';
+
+            return (
+                <div className={cx('mb-4 rounded-lg px-3 py-2 text-center font-semibold', klass)}>
+                    {status.text}
+                </div>
+            );
+        }
+
+        function AuthTabs({ authTab, setAuthTab }) {
+            return (
+                <div className="flex gap-2">
+                    <button
+                        className={cx(
+                            'flex-1 rounded-lg py-2 text-xs font-bold',
+                            authTab === 'login' ? 'bg-sky-500' : 'bg-slate-700 text-slate-300'
+                        )}
+                        onClick={() => setAuthTab('login')}
+                    >
+                        Login
+                    </button>
+                    <button
+                        className={cx(
+                            'flex-1 rounded-lg py-2 text-xs font-bold',
+                            authTab === 'token' ? 'bg-sky-500' : 'bg-slate-700 text-slate-300'
+                        )}
+                        onClick={() => setAuthTab('token')}
+                    >
+                        Token
+                    </button>
+                </div>
+            );
+        }
+
+        function TextField({ value, onChange, placeholder, type = 'text' }) {
+            return (
+                <input
+                    className="w-full rounded-lg px-3 py-2 text-sm text-slate-900"
+                    placeholder={placeholder}
+                    type={type}
+                    value={value}
+                    onChange={(e) => onChange(e.target.value)}
+                />
+            );
+        }
+
+        function MessageContent({ msg }) {
+            if (msg.type === 'file') {
+                const url = msg.file_url ? apiUrl + msg.file_url : null;
+                const contentType = msg.file_content_type;
+
+                if (!url) {
+                    return <div className="text-sm text-slate-600">[file]</div>;
+                }
+
+                if (isImage(contentType)) {
+                    return (
+                        <img
+                            src={url}
+                            alt={msg.file_name || 'image'}
+                            className="mt-1 max-h-64 w-auto rounded-lg"
+                            loading="lazy"
+                        />
+                    );
+                }
+
+                if (isVideo(contentType)) {
+                    return (
+                        <video className="mt-1 w-full max-w-xs rounded-lg" controls>
+                            <source src={url} type={contentType || undefined} />
+                            Your browser does not support the video tag.
+                        </video>
+                    );
+                }
+
+                if (isAudio(contentType)) {
+                    return (
+                        <audio className="mt-1 w-full" controls>
+                            <source src={url} type={contentType || undefined} />
+                            Your browser does not support the audio element.
+                        </audio>
+                    );
+                }
+
+                return (
+                    <a
+                        className="mt-1 inline-block text-sm underline"
+                        href={url}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                    >
+                        📎 {msg.file_name || 'Download file'}
+                    </a>
+                );
+            }
+
+            return (
+                <div
+                    className="text-sm"
+                    dangerouslySetInnerHTML={{ __html: escapeHtml(msg.content || '') }}
+                />
+            );
+        }
+
+        function MessageBubble({ domId, msg, isSent, isUnread, msgId }) {
+            const bubbleClass = isSent
+                ? 'ml-auto bg-sky-500 text-white rounded-2xl rounded-br-md'
+                : 'mr-auto bg-white text-slate-800 rounded-2xl rounded-bl-md';
+
+            return (
+                <div
+                    id={domId}
+                    data-message-id={msgId || ''}
+                    className={cx(
+                        'max-w-[70%] mb-3 px-4 py-3 shadow-sm',
+                        bubbleClass,
+                        isUnread ? 'ring-2 ring-red-400/30' : null
+                    )}
+                >
+                    <div className="mb-1 flex items-center justify-between gap-4 text-xs opacity-80">
+                        <strong className="truncate">{msg.sender_name || `User ${msg.user_id}`}</strong>
+                        <span className="shrink-0">{formatTime(msg.created_at || msg.createdAt)}</span>
+                    </div>
+
+                    <MessageContent msg={msg} />
+                </div>
+            );
+        }
+
+        function FriendSearch({
+            disabled,
+            friendQuery,
+            setFriendQuery,
+            busy,
+            results,
+            onSearch,
+            onAddFriend,
+            currentUserId,
+        }) {
+            return (
+                <div className="rounded-xl border border-white/10 bg-white/5 p-3">
+                    <div className="mb-2 text-sm font-bold text-slate-200">Search & Add Friend</div>
+
+                    <div className="flex gap-2">
+                        <input
+                            className="flex-1 rounded-lg px-3 py-2 text-sm text-slate-900"
+                            placeholder="Search nickname..."
+                            value={friendQuery}
+                            onChange={(e) => setFriendQuery(e.target.value)}
+                            onKeyDown={(e) => e.key === 'Enter' && onSearch()}
+                        />
+                        <button
+                            className="rounded-lg bg-sky-500 px-3 py-2 text-sm font-bold disabled:bg-slate-500"
+                            disabled={disabled || busy}
+                            onClick={onSearch}
+                        >
+                            Search
+                        </button>
+                    </div>
+
+                    <div className="mt-2 max-h-56 space-y-2 overflow-y-auto pr-1 scrollbar">
+                        {results.length === 0 ? (
+                            <div className="text-xs text-slate-400">Tip: enter2+ characters.</div>
+                        ) : (
+                            results.map((u) => {
+                                const id = u.id ?? u.Id;
+                                const nickname = u.nickname ?? u.userNickname ?? u.user_nickname ?? '';
+                                const account = u.user_account ?? u.userAccount ?? '';
+                                const label = nickname || account || `User ${id}`;
+                                const isSelf = id === currentUserId;
+
+                                return (
+                                    <div
+                                        key={id}
+                                        className="flex items-center justify-between gap-2 rounded-lg bg-slate-700 px-3 py-2"
+                                    >
+                                        <div className="min-w-0">
+                                            <div className="truncate text-sm font-bold">{label}</div>
+                                            <div className="truncate text-xs text-slate-300">
+                                                ID: {id}
+                                                {account ? ` • ${account}` : ''}
+                                            </div>
+                                        </div>
+                                        <button
+                                            className="shrink-0 rounded-lg bg-emerald-600 px-3 py-2 text-xs font-bold disabled:bg-slate-500"
+                                            disabled={disabled || isSelf}
+                                            onClick={() => onAddFriend(id)}
+                                        >
+                                            {isSelf ? 'You' : 'Add'}
+                                        </button>
+                                    </div>
+                                );
+                            })
+                        )}
+                    </div>
+                </div>
+            );
+        }
+
+        // ----------------- app -----------------
+        function App() {
+            const [status, setStatus] = useState({ kind: 'disconnected', text: 'Disconnected' });
+
+            const [authTab, setAuthTab] = useState('login');
+            const [loginForm, setLoginForm] = useState({ username: '', password: '', deviceId: '783151' });
+            const [tokenForm, setTokenForm] = useState({ token: '', userId: 1, username: 'User1', deviceId: '783151' });
+
+            const [loginError, setLoginError] = useState('');
+            const [loginSuccess, setLoginSuccess] = useState('');
+
+            const [currentUser, setCurrentUser] = useState(null); // { userId, username, deviceId }
+            const [accessToken, setAccessToken] = useState(null);
+            const [tokenExpiry, setTokenExpiry] = useState(null);
+
+            const [groups, setGroups] = useState([]);
+            const [activeGroup, setActiveGroup] = useState(null);
+
+            const [messages, setMessages] = useState([]);
+            const [page, setPage] = useState(1);
+            const [hasMore, setHasMore] = useState(true);
+            const [loadingMore, setLoadingMore] = useState(false);
+
+            const [messageText, setMessageText] = useState('');
+            const [typing, setTyping] = useState({ active: false, user: '' });
+
+            const [onlineCount, setOnlineCount] = useState(0);
+
+            // file sending
+            const [selectedFile, setSelectedFile] = useState(null);
+            const [sendingFile, setSendingFile] = useState(false);
+            const fileInputRef = useRef(null);
+
+            // unread tracking
+            const lastReadByGroupRef = useRef(new Map());
+            const firstUnreadIdRef = useRef(null);
+
+            // friend search
+            const [friendQuery, setFriendQuery] = useState('');
+            const [friendBusy, setFriendBusy] = useState(false);
+            const [friendResults, setFriendResults] = useState([]);
+
+            // refs
+            const connRef = useRef(null);
+            const refreshTimerRef = useRef(null);
+            const messagesContainerRef = useRef(null);
+            const typingTimerRef = useRef(null);
+            const isTypingRef = useRef(false);
+
+            const isConnected = status.kind === 'connected';
+
+            // ---------- auth / fetch wrappers ----------
+            const fetchWithAuth = useMemo(() => {
+                return async (url, options = {}) => {
+                    if (!accessToken) throw new Error('Not authenticated');
+
+                    // proactive refresh
+                    if (tokenExpiry && Date.now() >= tokenExpiry - TOKEN_REFRESH_BUFFER) {
+                        await refreshAccessToken();
+                    }
+
+                    const headers = { ...(options.headers || {}), Authorization: `Bearer ${accessToken}` };
+                    let resp = await fetch(url, { ...options, headers });
+
+                    if (resp.status === 401) {
+                        await refreshAccessToken();
+                        const headers2 = { ...(options.headers || {}), Authorization: `Bearer ${accessToken}` };
+                        resp = await fetch(url, { ...options, headers: headers2 });
+                    }
+
+                    return resp;
+                };
+            }, [accessToken, tokenExpiry]);
+
+            async function refreshAccessToken() {
+                if (!currentUser?.userId || !currentUser?.deviceId) throw new Error('Missing session info');
+
+                const resp = await fetch(`${apiUrl}/api/v1/auth/refresh-token`, {
+                    method: 'POST',
+                    headers: {
+                        'Content-Type': 'application/json',
+                        'X-Device-Id': currentUser.deviceId,
+                        'X-User-Id': String(currentUser.userId),
+                    },
+                    credentials: 'include',
+                });
+
+                if (!resp.ok) throw new Error('Failed to refresh token');
+
+                const payload = await resp.json();
+                const newToken = payload?.data?.token || payload?.data?.access_token;
+                if (!newToken) throw new Error('No token in refresh response');
+
+                setAccessToken(newToken);
+                setTokenExpiry(getTokenExpiryTime(newToken));
+                setTokenForm((s) => ({ ...s, token: newToken }));
+            }
+
+            function scheduleRefresh(expiryMs) {
+                if (refreshTimerRef.current) {
+                    clearTimeout(refreshTimerRef.current);
+                    refreshTimerRef.current = null;
+                }
+                if (!expiryMs) return;
+
+                const refreshIn = Math.max(0, expiryMs - Date.now() - TOKEN_REFRESH_BUFFER);
+                refreshTimerRef.current = setTimeout(() => {
+                    refreshAccessToken().catch(() => disconnect());
+                }, refreshIn);
+            }
+
+            function clearSessionCookies() {
+                deleteCookie('user_id');
+                deleteCookie('device_id');
+                deleteCookie('username');
+                deleteCookie('refresh_token');
+            }
+
+            // ---------- session restore ----------
+            useEffect(() => {
+                const savedUserId = getCookie('user_id');
+                const savedDeviceId = getCookie('device_id');
+                const savedUsername = getCookie('username');
+
+                if (!savedUserId || !savedDeviceId) return;
+
+                setCurrentUser({
+                    userId: parseInt(savedUserId, 10),
+                    username: savedUsername || 'User',
+                    deviceId: savedDeviceId,
+                });
+            }, []);
+
+            // When session exists but no token: try refresh
+            useEffect(() => {
+                if (!currentUser || accessToken) return;
+                (async () => {
+                    try {
+                        setStatus({ kind: 'connecting', text: 'Connecting...' });
+                        await refreshAccessToken();
+                    } catch {
+                        clearSessionCookies();
+                        setCurrentUser(null);
+                        setStatus({ kind: 'disconnected', text: 'Disconnected' });
+                    }
+                })();
+                // eslint-disable-next-line react-hooks/exhaustive-deps
+            }, [currentUser]);
+
+            // schedule refresh on token changes
+            useEffect(() => {
+                if (!accessToken) return;
+                const exp = getTokenExpiryTime(accessToken);
+                setTokenExpiry(exp);
+                scheduleRefresh(exp);
+                // eslint-disable-next-line react-hooks/exhaustive-deps
+            }, [accessToken]);
+
+            // connect SignalR once
+            useEffect(() => {
+                if (!accessToken || !currentUser) return;
+                connectSignalR(accessToken, currentUser).catch(() => disconnect());
+                // eslint-disable-next-line react-hooks/exhaustive-deps
+            }, [accessToken, currentUser?.userId, currentUser?.deviceId]);
+
+            async function connectSignalR(token, user) {
+                if (connRef.current) return;
+
+                setStatus({ kind: 'connecting', text: 'Connecting...' });
+
+                const connection = new signalR.HubConnectionBuilder()
+                    .withUrl(`${apiUrl}/api/v1/hubs/chats`, {
+                        accessTokenFactory: () => token,
+                        headers: {
+                            'X-Client-Id': String(user.userId),
+                            'X-Device-Id': String(user.deviceId),
+                        },
+                    })
+                    .withAutomaticReconnect()
+                    .configureLogging(signalR.LogLevel.Information)
+                    .build();
+
+                connection.on('ReceiveMessage', (raw) => {
+                    const msg = normalizeMessage(raw);
+                    if (!activeGroup || msg.group_id !== activeGroup.id) return;
+                    setMessages((prev) => [...prev, msg]);
+                });
+
+                connection.on('UserTyping', (payload) => {
+                    if (!activeGroup || payload.group_id !== activeGroup.id) return;
+                    setTyping({
+                        active: true,
+                        user: payload.user_name || payload.userName || 'Someone',
+                    });
+                });
+
+                connection.on('UserStoppedTyping', () => {
+                    setTyping({ active: false, user: '' });
+                });
+
+                connection.on('OnlineCount', (data) => {
+                    setOnlineCount(data?.count ?? 0);
+                });
+
+                connection.on('FriendRequestReceived', () => {
+                    alert('You have a new friend request');
+                });
+
+                connection.on('FriendRequestAccepted', (data) => {
+                    alert(typeof data === 'string' ? data : 'Friend request accepted');
+                });
+
+                connection.onreconnecting(() => setStatus({ kind: 'connecting', text: 'Reconnecting...' }));
+                connection.onreconnected(() => setStatus({ kind: 'connected', text: 'Connected ✓' }));
+                connection.onclose(() => setStatus({ kind: 'disconnected', text: 'Disconnected' }));
+
+                await connection.start();
+                connRef.current = connection;
+                setStatus({ kind: 'connected', text: 'Connected ✓' });
+
+                await fetchUserGroups();
+                connection.invoke('GetOnlineCount').catch(() => { });
+            }
+
+            async function fetchUserGroups() {
+                const resp = await fetchWithAuth(
+                    `${apiUrl}/api/user/groups/get-user-groups/${currentUser.userId}?page=1&limit=50`
+                );
+                const payload = await resp.json();
+                const items = payload?.data?.items || payload?.data || [];
+                setGroups(Array.isArray(items) ? items : []);
+            }
+
+            async function fetchGroupMessages(groupId, page = 1, limit = messagesPerPage, mode = 'replace') {
+                const resp = await fetchWithAuth(
+                    `${apiUrl}/api/user/messages/get-messages-by-group-id/${groupId}?page=${page}&limit=${limit}`
+                );
+                const payload = await resp.json();
+                if (!resp.ok) throw new Error('Failed to load messages');
+
+                const list = payload?.data || [];
+                const ordered = [...list].reverse().map(normalizeMessage); // UI oldest-first
+
+                setHasMore(list.length >= limit);
+
+                if (mode === 'prepend') {
+                    setMessages((prev) => [...ordered, ...prev]);
+                } else {
+                    setMessages(ordered);
+                }
+            }
+
+            // ---------- scrolling helpers ----------
+            function scrollToBottom() {
+                const el = messagesContainerRef.current;
+                if (!el) return;
+                el.scrollTop = el.scrollHeight;
+            }
+
+            function scrollToFirstUnread() {
+                if (!firstUnreadIdRef.current) return;
+                const target = document.getElementById(firstUnreadIdRef.current);
+                target?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+            }
+
+            // after selecting group, auto scroll
+            useEffect(() => {
+                if (!activeGroup) return;
+                const t = setTimeout(() => {
+                    scrollToFirstUnread();
+                    if (!firstUnreadIdRef.current) scrollToBottom();
+                }, 0);
+                return () => clearTimeout(t);
+                // eslint-disable-next-line react-hooks/exhaustive-deps
+            }, [activeGroup?.id]);
+
+            async function markAsReadIfAtBottom() {
+                const el = messagesContainerRef.current;
+                if (!el || !activeGroup) return;
+
+                const nearBottom = el.scrollHeight - el.scrollTop - el.clientHeight < 30;
+                if (!nearBottom) return;
+
+                const nodes = el.querySelectorAll('[data-message-id]');
+                if (!nodes.length) return;
+
+                const last = nodes[nodes.length - 1];
+                const lastId = parseInt(last.getAttribute('data-message-id'), 10);
+
+                const prev = lastReadByGroupRef.current.get(activeGroup.id) || 0;
+                if (lastId <= prev) return;
+
+                lastReadByGroupRef.current.set(activeGroup.id, lastId);
+                firstUnreadIdRef.current = null;
+
+                try {
+                    await connRef.current?.invoke('MarkMessageAsRead', lastId);
+                } catch { }
+            }
+
+            async function loadMore() {
+                if (!activeGroup || loadingMore || !hasMore) return;
+                setLoadingMore(true);
+
+                const el = messagesContainerRef.current;
+                const prevHeight = el?.scrollHeight ?? 0;
+
+                const nextPage = page + 1;
+                await fetchGroupMessages(activeGroup.id, nextPage, messagesPerPage, 'prepend');
+                setPage(nextPage);
+
+                setTimeout(() => {
+                    const el2 = messagesContainerRef.current;
+                    if (!el2) return;
+                    const newHeight = el2.scrollHeight;
+                    el2.scrollTop = newHeight - prevHeight;
+                }, 0);
+
+                setLoadingMore(false);
+            }
+
+            async function onSelectGroup(g) {
+                setActiveGroup(g);
+                setMessages([]);
+                setPage(1);
+                setHasMore(true);
+                setLoadingMore(false);
+                firstUnreadIdRef.current = null;
+
+                await fetchGroupMessages(g.id, 1, messagesPerPage, 'replace');
+            }
+
+            // ---------- typing ----------
+            async function onTypingChange(value) {
+                setMessageText(value);
+                if (!activeGroup || !connRef.current) return;
+
+                if (!isTypingRef.current) {
+                    isTypingRef.current = true;
+                    connRef.current.invoke('StartTyping', activeGroup.id).catch(() => { });
+                }
+
+                clearTimeout(typingTimerRef.current);
+                typingTimerRef.current = setTimeout(() => {
+                    connRef.current?.invoke('StopTyping', activeGroup.id).catch(() => { });
+                    isTypingRef.current = false;
+                }, 1200);
+            }
+
+            // ---------- send message / file ----------
+            async function onSendText() {
+                if (!activeGroup || !connRef.current) return;
+                const content = messageText.trim();
+                if (!content) return;
+
+                await connRef.current.invoke('SendMessage', {
+                    UserId: currentUser.userId,
+                    GroupId: activeGroup.id,
+                    Content: content,
+                    Type: 'text',
+                });
+
+                setMessageText('');
+
+                if (isTypingRef.current) {
+                    connRef.current.invoke('StopTyping', activeGroup.id).catch(() => { });
+                    isTypingRef.current = false;
+                }
+            }
+
+            async function onSendFile() {
+                if (!activeGroup || !connRef.current) return;
+                if (!selectedFile) return;
+
+                setSendingFile(true);
+                try {
+                    const base64 = await fileToBase64(selectedFile);
+
+                    await connRef.current.invoke('SendFileMessage', {
+                        UserId: currentUser.userId,
+                        GroupId: activeGroup.id,
+                        Type: 'file',
+                        FileName: selectedFile.name,
+                        ContentType: selectedFile.type,
+                        FileSize: selectedFile.size,
+                        Base64Data: base64,
+                    });
+
+                    setSelectedFile(null);
+                    if (fileInputRef.current) fileInputRef.current.value = '';
+                } catch (err) {
+                    console.error(err);
+                    alert('Failed to send file');
+                } finally {
+                    setSendingFile(false);
+                }
+            }
+
+            // ---------- friend search ----------
+            async function onFriendSearch() {
+                if (friendBusy) return;
+                const q = friendQuery.trim();
+                if (q.length < 2) {
+                    setFriendResults([]);
+                    return;
+                }
+
+                setFriendBusy(true);
+                try {
+                    const resp = await fetchWithAuth(
+                        `${apiUrl}/api/user/search/by-nickname?nickname=${encodeURIComponent(q)}&page=1&limit=10&excludeSelf=false`
+                    );
+                    const payload = await resp.json();
+                    setFriendResults(payload?.data || []);
+                } finally {
+                    setFriendBusy(false);
+                }
+            }
+
+            async function onAddFriend(userId) {
+                try {
+                    await connRef.current?.invoke('AddFriendRequest', userId);
+                    alert('Friend request sent');
+                } catch {
+                    alert('Failed to send request');
+                }
+            }
+
+            // ---------- login flows ----------
+            async function doLogin() {
+                setLoginError('');
+                setLoginSuccess('');
+
+                if (!loginForm.username || !loginForm.password) {
+                    setLoginError('Please enter username and password');
+                    return;
+                }
+
+                setStatus({ kind: 'connecting', text: 'Logging in...' });
+
+                const resp = await fetch(`${apiUrl}/api/v1/auth/login`, {
+                    method: 'POST',
+                    headers: {
+                        'Content-Type': 'application/json',
+                        'X-Device-Id': loginForm.deviceId,
+                    },
+                    credentials: 'include',
+                    body: JSON.stringify({ user_name: loginForm.username, password: loginForm.password }),
+                });
+
+                const payload = await resp.json();
+                if (!resp.ok) {
+                    setStatus({ kind: 'disconnected', text: 'Disconnected' });
+                    setLoginError(payload?.message || 'Login failed');
+                    return;
+                }
+
+                const token = payload?.data?.access_token;
+                const userId = payload?.data?.user?.id;
+                const username = payload?.data?.user?.user_account || loginForm.username;
+
+                setLoginSuccess('Login successful!');
+
+                setCurrentUser({ userId, username, deviceId: loginForm.deviceId });
+                setAccessToken(token);
+                setTokenForm({ token, userId, username, deviceId: loginForm.deviceId });
+
+                setCookie('user_id', userId, 7);
+                setCookie('device_id', loginForm.deviceId, 7);
+                setCookie('username', username, 7);
+            }
+
+            async function doConnectWithToken() {
+                setLoginError('');
+                setLoginSuccess('');
+
+                if (!tokenForm.token || !tokenForm.userId || !tokenForm.username || !tokenForm.deviceId) {
+                    setLoginError('Please fill in all fields');
+                    return;
+                }
+
+                setCurrentUser({
+                    userId: parseInt(tokenForm.userId, 10),
+                    username: tokenForm.username,
+                    deviceId: tokenForm.deviceId,
+                });
+                setAccessToken(tokenForm.token);
+
+                setCookie('user_id', tokenForm.userId, 7);
+                setCookie('device_id', tokenForm.deviceId, 7);
+                setCookie('username', tokenForm.username, 7);
+            }
+
+            async function disconnect() {
+                if (refreshTimerRef.current) {
+                    clearTimeout(refreshTimerRef.current);
+                    refreshTimerRef.current = null;
+                }
+
+                if (connRef.current) {
+                    try {
+                        await connRef.current.stop();
+                    } catch { }
+                    connRef.current = null;
+                }
+
+                clearSessionCookies();
+
+                setAccessToken(null);
+                setTokenExpiry(null);
+                setGroups([]);
+                setActiveGroup(null);
+                setMessages([]);
+                setPage(1);
+                setHasMore(true);
+                setLoadingMore(false);
+                lastReadByGroupRef.current.clear();
+                firstUnreadIdRef.current = null;
+                setCurrentUser(null);
+                setStatus({ kind: 'disconnected', text: 'Disconnected' });
+            }
+
+            // ---------- derived message items (unread marker + divider) ----------
+            const messageItems = useMemo(() => {
+                if (!activeGroup) return [];
+
+                const lastRead = lastReadByGroupRef.current.get(activeGroup.id) || 0;
+                let dividerInserted = false;
+                firstUnreadIdRef.current = null;
+
+                const items = [];
+                for (const msg of messages) {
+                    const msgId = msg.id || msg.message_id || msg.Id;
+                    const isSent = msg.user_id === currentUser?.userId;
+                    const isUnread = !isSent && !!msgId && msgId > lastRead;
+
+                    if (isUnread && !dividerInserted) {
+                        dividerInserted = true;
+                        items.push({ kind: 'divider', id: 'unread-divider' });
+                    }
+
+                    const domId = msgId ? `msg-${msgId}` : `msg-${Math.random().toString(16).slice(2)}`;
+                    if (isUnread && !firstUnreadIdRef.current) firstUnreadIdRef.current = domId;
+
+                    items.push({ kind: 'message', domId, msg, isSent, isUnread, msgId });
+                }
+
+                return items;
+            }, [messages, activeGroup?.id, currentUser?.userId]);
+
+            // ----------------- render -----------------
+            return (
+                <div className="mx-auto grid h-[90vh] max-w-6xl grid-cols-[300px_1fr] overflow-hidden rounded-2xl bg-white shadow-2xl">
+                    {/* Sidebar */}
+                    <aside className="flex flex-col overflow-hidden bg-slate-800 p-5 text-white">
+                        <header className="mb-4 flex items-center justify-between border-b border-slate-700 pb-3">
+                            <h1 className="text-lg font-bold">ShopDev Chat</h1>
+                        </header>
+
+                        <StatusPill status={status} />
+
+                        {!currentUser ? (
+                            <section className="space-y-3">
+                                <AuthTabs authTab={authTab} setAuthTab={setAuthTab} />
+
+                                {authTab === 'login' ? (
+                                    <div className="space-y-2">
+                                        <TextField
+                                            placeholder="Username"
+                                            value={loginForm.username}
+                                            onChange={(v) => setLoginForm((s) => ({ ...s, username: v }))}
+                                        />
+                                        <TextField
+                                            type="password"
+                                            placeholder="Password"
+                                            value={loginForm.password}
+                                            onChange={(v) => setLoginForm((s) => ({ ...s, password: v }))}
+                                        />
+                                        <TextField
+                                            placeholder="Device ID"
+                                            value={loginForm.deviceId}
+                                            onChange={(v) => setLoginForm((s) => ({ ...s, deviceId: v }))}
+                                        />
+
+                                        {loginError ? (
+                                            <div className="rounded-lg bg-red-500 px-3 py-2 text-xs">{loginError}</div>
+                                        ) : null}
+                                        {loginSuccess ? (
+                                            <div className="rounded-lg bg-emerald-600 px-3 py-2 text-xs">{loginSuccess}</div>
+                                        ) : null}
+
+                                        <button className="w-full rounded-lg bg-emerald-600 py-2 font-bold" onClick={doLogin}>
+                                            Login & Connect
+                                        </button>
+                                    </div>
+                                ) : (
+                                    <div className="space-y-2">
+                                        <TextField
+                                            placeholder="JWT Token"
+                                            value={tokenForm.token}
+                                            onChange={(v) => setTokenForm((s) => ({ ...s, token: v }))}
+                                        />
+                                        <TextField
+                                            type="number"
+                                            placeholder="User ID"
+                                            value={tokenForm.userId}
+                                            onChange={(v) => setTokenForm((s) => ({ ...s, userId: v }))}
+                                        />
+                                        <TextField
+                                            placeholder="Username"
+                                            value={tokenForm.username}
+                                            onChange={(v) => setTokenForm((s) => ({ ...s, username: v }))}
+                                        />
+                                        <TextField
+                                            placeholder="Device ID"
+                                            value={tokenForm.deviceId}
+                                            onChange={(v) => setTokenForm((s) => ({ ...s, deviceId: v }))}
+                                        />
+
+                                        {loginError ? (
+                                            <div className="rounded-lg bg-red-500 px-3 py-2 text-xs">{loginError}</div>
+                                        ) : null}
+
+                                        <button className="w-full rounded-lg bg-sky-500 py-2 font-bold" onClick={doConnectWithToken}>
+                                            Connect
+                                        </button>
+                                    </div>
+                                )}
+                            </section>
+                        ) : (
+                            <section className="flex min-h-0 flex-1 flex-col">
+                                <div className="mb-3">
+                                    <div className="text-sm text-slate-200">
+                                        Logged in as: <span className="font-bold">{currentUser.username}</span>
+                                    </div>
+                                    <div className="text-xs text-slate-400">User ID: {currentUser.userId}</div>
+                                    <button className="mt-3 w-full rounded-lg bg-red-500 py-2 font-bold" onClick={disconnect}>
+                                        Disconnect
+                                    </button>
+                                </div>
+
+                                <FriendSearch
+                                    disabled={!isConnected}
+                                    friendQuery={friendQuery}
+                                    setFriendQuery={setFriendQuery}
+                                    busy={friendBusy}
+                                    results={friendResults}
+                                    onSearch={onFriendSearch}
+                                    onAddFriend={onAddFriend}
+                                    currentUserId={currentUser.userId}
+                                />
+
+                                <div className="mt-4 flex min-h-0 flex-1 flex-col">
+                                    <div className="mb-2 flex items-center justify-between text-sm font-bold text-slate-200">
+                                        <span>Your Groups</span>
+                                        <span className="text-slate-300">({groups.length})</span>
+                                    </div>
+
+                                    <div className="min-h-0 overflow-y-auto pr-1 scrollbar">
+                                        {groups.length === 0 ? (
+                                            <div className="text-xs text-slate-400">No groups found</div>
+                                        ) : (
+                                            groups.map((g) => (
+                                                <button
+                                                    key={g.id}
+                                                    className={cx(
+                                                        'mb-2 flex w-full items-center gap-3 rounded-xl px-3 py-3 text-left transition',
+                                                        activeGroup?.id === g.id ? 'bg-sky-500' : 'bg-slate-700 hover:bg-slate-600'
+                                                    )}
+                                                    onClick={() => onSelectGroup(g)}
+                                                >
+                                                    <div className="flex h-10 w-10 items-center justify-center rounded-full bg-sky-500/80 text-lg">
+                                                        {g.emoji || '💬'}
+                                                    </div>
+                                                    <div className="min-w-0">
+                                                        <div className="truncate text-sm font-bold">{g.title || `Group ${g.id}`}</div>
+                                                        <div className="truncate text-xs text-slate-200/80">{g.description || 'Chat group'}</div>
+                                                    </div>
+                                                </button>
+                                            ))
+                                        )}
+                                    </div>
+                                </div>
+                            </section>
+                        )}
+                    </aside>
+
+                    {/* Chat */}
+                    <main className="flex min-h-0 flex-col">
+                        <header className="flex items-center justify-between bg-sky-500 px-5 py-4 text-white">
+                            <div>
+                                <div className="text-lg font-bold">{activeGroup?.title || 'Welcome to ShopDev Chat'}</div>
+                                <div className="text-sm opacity-90">
+                                    {currentUser ? activeGroup?.description || 'Select a group to start chatting' : 'Connect to start chatting'}
+                                </div>
+                            </div>
+                            <div className="rounded-full bg-white/20 px-4 py-1 text-sm">{onlineCount} online</div>
+                        </header>
+
+                        <section
+                            ref={messagesContainerRef}
+                            className="scrollbar flex-1 min-h-0 overflow-y-auto bg-slate-100 p-5"
+                            onScroll={async (e) => {
+                                const el = e.currentTarget;
+                                if (el.scrollTop <= 50) await loadMore();
+                                await markAsReadIfAtBottom();
+                            }}
+                        >
+                            {!activeGroup ? (
+                                <div className="flex h-full flex-col items-center justify-center text-slate-400">
+                                    <div className="mb-3 text-5xl">💬</div>
+                                    <div>Login and select a group to start chatting</div>
+                                </div>
+                            ) : (
+                                <>
+                                    {loadingMore ? (
+                                        <div className="mb-3 text-center text-sm text-slate-500">Loading older messages...</div>
+                                    ) : null}
+
+                                    {messageItems.map((item) => {
+                                        if (item.kind === 'divider') {
+                                            return (
+                                                <div
+                                                    key={item.id}
+                                                    className="mx-auto mb-4 mt-2 inline-flex rounded-full border border-red-400/50 bg-red-100 px-3 py-1 text-xs font-semibold text-red-700"
+                                                >
+                                                    Unread messages
+                                                </div>
+                                            );
+                                        }
+
+                                        return (
+                                            <MessageBubble
+                                                key={item.domId}
+                                                domId={item.domId}
+                                                msg={item.msg}
+                                                isSent={item.isSent}
+                                                isUnread={item.isUnread}
+                                                msgId={item.msgId}
+                                            />
+                                        );
+                                    })}
+
+                                    <div className="h-2" />
+                                </>
+                            )}
+                        </section>
+
+                        {typing.active ? (
+                            <div className="bg-sky-50 px-5 py-2 text-sm italic text-sky-600">{typing.user} is typing...</div>
+                        ) : null}
+
+                        <footer className="border-t border-slate-200 bg-white p-4">
+                            {/* file picker */}
+                            <input
+                                ref={fileInputRef}
+                                type="file"
+                                className="hidden"
+                                onChange={(e) => setSelectedFile(e.target.files?.[0] ?? null)}
+                            />
+
+                            {selectedFile ? (
+                                <div className="mb-3 flex items-center justify-between gap-3 rounded-xl bg-slate-50 px-3 py-2 text-sm">
+                                    <div className="min-w-0 truncate">
+                                        Selected: <span className="font-semibold">{selectedFile.name}</span> ({Math.round(selectedFile.size / 1024)} KB)
+                                    </div>
+                                    <div className="flex gap-2">
+                                        <button
+                                            className="rounded-lg bg-slate-200 px-3 py-2 text-xs font-bold"
+                                            onClick={() => {
+                                                setSelectedFile(null);
+                                                if (fileInputRef.current) fileInputRef.current.value = '';
+                                            }}
+                                        >
+                                            Remove
+                                        </button>
+                                        <button
+                                            className="rounded-lg bg-emerald-600 px-3 py-2 text-xs font-bold text-white disabled:bg-slate-400"
+                                            disabled={!activeGroup || !isConnected || sendingFile}
+                                            onClick={onSendFile}
+                                        >
+                                            {sendingFile ? 'Sending...' : 'Send file'}
+                                        </button>
+                                    </div>
+                                </div>
+                            ) : null}
+
+                            <div className="flex gap-3">
+                                <button
+                                    className="rounded-full bg-slate-200 px-4 py-3 font-bold text-slate-800 disabled:bg-slate-100"
+                                    disabled={!activeGroup || !isConnected}
+                                    onClick={() => fileInputRef.current?.click()}
+                                    title="Attach file"
+                                >
+                                    📎
+                                </button>
+
+                                <input
+                                    className="w-full flex-1 rounded-full border-2 border-slate-200 px-4 py-3 text-sm outline-none focus:border-sky-500 disabled:bg-slate-100"
+                                    placeholder={activeGroup ? 'Type your message...' : 'Select a group to start chatting...'}
+                                    disabled={!activeGroup || !isConnected}
+                                    value={messageText}
+                                    onChange={(e) => onTypingChange(e.target.value)}
+                                    onKeyDown={(e) => e.key === 'Enter' && onSendText()}
+                                />
+                                <button
+                                    className="rounded-full bg-sky-500 px-6 py-3 font-bold text-white disabled:bg-slate-400"
+                                    disabled={!activeGroup || !isConnected}
+                                    onClick={onSendText}
+                                >
+                                    Send
+                                </button>
+                            </div>
+                        </footer>
+                    </main>
+                </div>
+            );
+        }
+
+        ReactDOM.createRoot(document.getElementById('root')).render(<App />);
+    </script>
+</body>
+
+</html>
